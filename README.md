@@ -2,7 +2,7 @@
 
 A beautiful, cross-platform CLI tool for monitoring server health with real-time Slack notifications.
 
-[![Go Version](https://img.shields.io/badge/go-1.21+-blue.svg)](https://golang.org)
+[![Go Version](https://img.shields.io/badge/go-1.26+-blue.svg)](https://golang.org)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/kailashvele/serverhealth/releases)
 
@@ -119,12 +119,12 @@ Example configuration:
 ```yaml
 disk_enabled: true
 disk_threshold: 80
-disk_check_interval: 12
+disk_check_interval_hours: 12
 cpu_enabled: true
 cpu_threshold: 85
 memory_enabled: true
 memory_threshold: 85
-check_interval: 60
+check_interval_minutes: 60
 slack_disk_webhook_url: "https://hooks.slack.com/services/..."
 slack_cpu_memory_webhook_url: "https://hooks.slack.com/services/..."
 ```
@@ -133,7 +133,7 @@ slack_cpu_memory_webhook_url: "https://hooks.slack.com/services/..."
 
 ### Prerequisites
 
-- Go 1.21 or higher
+- Go 1.26 or higher
 - Make (optional, for using Makefile)
 
 ### Build from Source
