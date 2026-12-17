@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -57,53 +59,69 @@ func getConfigDir() string {
 
 // LoadConfig loads configuration from file
 func LoadConfig(config *Config) error {
-	configDir := getConfigDir()
-	viper.SetConfigName(configFileName)
-	viper.SetConfigType("yaml")
-	viper.AddConfigPath(configDir)
-
-	// Set defaults
-	viper.SetDefault("disk_threshold", 80)
-	viper.SetDefault("cpu_threshold", 85)
-	viper.SetDefault("memory_threshold", 85)
-	viper.SetDefault("check_interval_minutes", 60)
-	viper.SetDefault("disk_check_interval_hours", 12)
-	viper.SetDefault("log_level", "info")
-	viper.SetDefault("service_name", appName)
-
-	if err := viper.ReadInConfig(); err != nil {
-		return err
-	}
-
-	return viper.Unmarshal(config)
+	return loadConfigFile(config, filepath.Join(getConfigDir(), "config.yaml"))
 }
 
-// SaveConfig saves configuration to file
+func loadConfigFile(config *Config, path string) error {
+	v := viper.New()
+	v.SetConfigFile(path)
+	v.SetConfigType("yaml")
+	if err := v.ReadInConfig(); err != nil {
+		return err
+	}
+	*config = *NewConfig()
+	return v.Unmarshal(config)
+}
+
 func SaveConfig(config *Config) error {
-	configDir := getConfigDir()
-	if err := os.MkdirAll(configDir, 0755); err != nil {
+	return saveConfigAt(config, getConfigDir())
+}
+
+func saveConfigAt(config *Config, configDir string) error {
+	v := viper.New()
+	if err := os.MkdirAll(configDir, 0700); err != nil {
 		return err
 	}
 
-	viper.Set("slack_disk_webhook_url", config.SlackDiskWebhookURL)
-	viper.Set("slack_cpu_memory_webhook_url", config.SlackCPUMemoryWebhookURL)
-	viper.Set("disk_enabled", config.DiskEnabled)
-	viper.Set("cpu_enabled", config.CPUEnabled)
-	viper.Set("memory_enabled", config.MemoryEnabled)
-	viper.Set("disk_threshold", config.DiskThreshold)
-	viper.Set("cpu_threshold", config.CPUThreshold)
-	viper.Set("memory_threshold", config.MemoryThreshold)
-	viper.Set("check_interval_minutes", config.CheckInterval)
-	viper.Set("disk_check_interval_hours", config.DiskCheckInterval)
-	viper.Set("log_level", config.LogLevel)
-	viper.Set("service_name", config.ServiceName)
+	v.Set("slack_disk_webhook_url", config.SlackDiskWebhookURL)
+	v.Set("slack_cpu_memory_webhook_url", config.SlackCPUMemoryWebhookURL)
+	v.Set("disk_enabled", config.DiskEnabled)
+	v.Set("cpu_enabled", config.CPUEnabled)
+	v.Set("memory_enabled", config.MemoryEnabled)
+	v.Set("disk_threshold", config.DiskThreshold)
+	v.Set("cpu_threshold", config.CPUThreshold)
+	v.Set("memory_threshold", config.MemoryThreshold)
+	v.Set("check_interval_minutes", config.CheckInterval)
+	v.Set("disk_check_interval_hours", config.DiskCheckInterval)
+	v.Set("log_level", config.LogLevel)
+	v.Set("service_name", config.ServiceName)
 
 	configFile := filepath.Join(configDir, configFileName+".yaml")
-	return viper.WriteConfigAs(configFile)
+	tmp, err := os.CreateTemp(configDir, ".config-*.yaml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := v.WriteConfigAs(tmp.Name()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), configFile)
 }
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
+	if c.DiskEnabled && (c.DiskCheckInterval < 1 || c.DiskCheckInterval > int(math.MaxInt64/time.Hour) || c.DiskThreshold < 1 || c.DiskThreshold > 100) {
+		return fmt.Errorf("invalid disk interval or threshold")
+	}
+	if (c.CPUEnabled || c.MemoryEnabled) && (c.CheckInterval < 1 || c.CheckInterval > int(math.MaxInt64/time.Minute)) {
+		return fmt.Errorf("invalid CPU/memory interval")
+	}
+	if c.CPUEnabled && (c.CPUThreshold < 1 || c.CPUThreshold > 100) || c.MemoryEnabled && (c.MemoryThreshold < 1 || c.MemoryThreshold > 100) {
+		return fmt.Errorf("invalid CPU/memory threshold")
+	}
 	if !c.DiskEnabled && !c.CPUEnabled && !c.MemoryEnabled {
 		return fmt.Errorf("at least one monitoring option must be enabled")
 	}

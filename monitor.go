@@ -1,239 +1,142 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
+	"sync"
 	"time"
 )
 
-const (
-	maxNotificationsPerDay = 5
-	resetNotificationHour  = 0
-)
+const maxNotificationsPerDay = 5
 
-// Monitor represents the main monitoring service
 type Monitor struct {
-	config                  *Config
-	cpuNotificationCount    int
-	memoryNotificationCount int
-	diskNotificationCount   int
-	logger                  *log.Logger
-	ctx                     context.Context
-	cancel                  context.CancelFunc
+	config *Config
+	logger *log.Logger
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
-// Notification struct for Slack messages
-type Notification struct {
-	Text string `json:"text"`
-}
-
-// NewMonitor creates a new monitoring instance
 func NewMonitor(config *Config) *Monitor {
 	ctx, cancel := context.WithCancel(context.Background())
-	logger := log.New(os.Stdout, "", log.LstdFlags)
-
-	return &Monitor{
-		config: config,
-		logger: logger,
-		ctx:    ctx,
-		cancel: cancel,
-	}
+	return &Monitor{config: config, logger: log.New(os.Stdout, "", log.LstdFlags), ctx: ctx, cancel: cancel, done: make(chan struct{})}
 }
 
-// SetLogger sets a custom logger for the monitor
-func (m *Monitor) SetLogger(logger *log.Logger) {
-	m.logger = logger
+func (m *Monitor) SetLogger(logger *log.Logger) { m.logger = logger }
+
+type metric struct {
+	name, url string
+	threshold int
+	interval  time.Duration
+	read      func() (float64, error)
 }
 
-// Start begins the monitoring process
 func (m *Monitor) Start() {
-	m.logger.Println("Starting monitoring service...")
-
-	hostname, ip := GetServerInfo()
-	m.logger.Printf("Monitoring server: %s (%s)", hostname, ip)
-
-	// Start notification count reset routine
-	go m.resetNotificationCounts()
-
-	// Start monitoring routines based on configuration
-	if m.config.DiskEnabled {
-		go m.monitorDiskUsage(hostname, ip)
+	defer close(m.done)
+	host, ip := GetServerInfo()
+	server := fmt.Sprintf("%s (%s)", host, ip)
+	m.logger.Printf("Monitoring server: %s", server)
+	c := m.config
+	interval := time.Duration(c.CheckInterval) * time.Minute
+	var wg sync.WaitGroup
+	start := func(check metric) {
+		wg.Go(func() { m.watch(server, check) })
 	}
-
-	if m.config.CPUEnabled || m.config.MemoryEnabled {
-		go m.monitorCPUAndMemory(hostname, ip)
+	if c.CPUEnabled {
+		start(metric{
+			name: "CPU", url: c.SlackCPUMemoryWebhookURL, threshold: c.CPUThreshold,
+			interval: interval,
+			read:     func() (float64, error) { return GetCPUUsage(m.ctx) },
+		})
 	}
-
-	// Keep the service running
-	<-m.ctx.Done()
+	if c.MemoryEnabled {
+		start(metric{
+			name: "Memory", url: c.SlackCPUMemoryWebhookURL, threshold: c.MemoryThreshold,
+			interval: interval, read: GetMemoryUsage,
+		})
+	}
+	if c.DiskEnabled {
+		start(metric{
+			name: "Disk", url: c.SlackDiskWebhookURL, threshold: c.DiskThreshold,
+			interval: time.Duration(c.DiskCheckInterval) * time.Hour,
+			read: func() (float64, error) {
+				n, err := GetDiskUsage()
+				return float64(n), err
+			},
+		})
+	}
+	wg.Wait()
 	m.logger.Println("Monitoring service stopped.")
 }
 
-// Stop terminates the monitoring process
 func (m *Monitor) Stop() {
 	m.cancel()
+	<-m.done
 }
 
-// resetNotificationCounts resets notification counts daily
-func (m *Monitor) resetNotificationCounts() {
-	ticker := time.NewTicker(1 * time.Hour)
+// Each worker owns its incident state and performs at most one delivery at a time.
+func (m *Monitor) watch(server string, metric metric) {
+	ticker := time.NewTicker(metric.interval)
 	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			now := time.Now()
-			if now.Hour() == resetNotificationHour {
-				m.cpuNotificationCount = 0
-				m.memoryNotificationCount = 0
-				m.diskNotificationCount = 0
-				m.logger.Println("Notification counts reset.")
+	var state incident
+	for m.ctx.Err() == nil {
+		value, err := metric.read()
+		if err != nil {
+			if m.ctx.Err() == nil {
+				m.logger.Printf("Error checking %s usage: %v", metric.name, err)
 			}
+		} else {
+			state.observe(time.Now(), metric.threshold, value, func(recovery bool) bool {
+				emoji, event := ":warning:", "alert"
+				if recovery {
+					emoji, event = ":white_check_mark:", "recovered"
+				} else if value >= 95 {
+					emoji = ":x:"
+				}
+				message := fmt.Sprintf("%s Server: %s\n%s usage %s: %.2f%% used (threshold %d%%).", emoji, server, metric.name, event, value, metric.threshold)
+				// Leave time for the next sample even with a long Retry-After.
+				ctx, cancel := context.WithTimeout(m.ctx, 45*time.Second)
+				defer cancel()
+				if err := sendSlack(ctx, slackClient, metric.url, message, time.Second); err != nil {
+					if m.ctx.Err() == nil {
+						m.logger.Printf("%s Slack delivery failed: %v", metric.name, err)
+					}
+					return false
+				}
+				m.logger.Printf("%s %s delivered", metric.name, event)
+				return true
+			})
+		}
+		select {
 		case <-m.ctx.Done():
 			return
-		}
-	}
-}
-
-// monitorDiskUsage monitors disk usage
-func (m *Monitor) monitorDiskUsage(hostname, ip string) {
-	ticker := time.NewTicker(time.Duration(m.config.DiskCheckInterval) * time.Hour)
-	defer ticker.Stop()
-
-	// Check immediately on start
-	m.checkDiskUsage(hostname, ip)
-
-	for {
-		select {
 		case <-ticker.C:
-			m.checkDiskUsage(hostname, ip)
-		case <-m.ctx.Done():
-			return
 		}
 	}
 }
 
-// monitorCPUAndMemory monitors CPU and memory usage
-func (m *Monitor) monitorCPUAndMemory(hostname, ip string) {
-	ticker := time.NewTicker(time.Duration(m.config.CheckInterval) * time.Minute)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			if m.config.CPUEnabled {
-				m.checkCPUUsage(hostname, ip)
-			}
-			if m.config.MemoryEnabled {
-				m.checkMemoryUsage(hostname, ip)
-			}
-		case <-m.ctx.Done():
-			return
-		}
-	}
+// Only acknowledged alerts open incidents. Recoveries never consume the alert budget.
+type incident struct {
+	open bool
+	day  string
+	sent int
 }
 
-// checkDiskUsage checks disk usage and sends alerts if needed
-func (m *Monitor) checkDiskUsage(hostname, ip string) {
-	if m.diskNotificationCount >= maxNotificationsPerDay {
+func (s *incident) observe(now time.Time, threshold int, value float64, deliver func(bool) bool) {
+	if day := now.Format(time.DateOnly); day != s.day {
+		s.day = day
+		s.sent = 0
+	}
+	high := value >= float64(threshold)
+	if high == s.open || (high && s.sent >= maxNotificationsPerDay) {
 		return
 	}
-
-	usage, err := GetDiskUsage()
-	if err != nil {
-		m.logger.Printf("Error checking disk usage: %v", err)
-		return
-	}
-
-	if usage >= m.config.DiskThreshold {
-		emoji := ":warning:"
-		if usage >= 95 {
-			emoji = ":x:"
+	if deliver(!high) {
+		s.open = high
+		if high {
+			s.sent++
 		}
-		message := fmt.Sprintf("%s Server: %s (%s)\nDisk usage alert: %d%% used.", emoji, hostname, ip, usage)
-		m.sendSlackNotification(m.config.SlackDiskWebhookURL, message)
-		m.diskNotificationCount++
-	}
-}
-
-// checkCPUUsage checks CPU usage and sends alerts if needed
-func (m *Monitor) checkCPUUsage(hostname, ip string) {
-	if m.cpuNotificationCount >= maxNotificationsPerDay {
-		return
-	}
-
-	usage, err := GetCPUUsage()
-	if err != nil {
-		m.logger.Printf("Error checking CPU usage: %v", err)
-		return
-	}
-
-	if usage >= float64(m.config.CPUThreshold) {
-		emoji := ":warning:"
-		if usage >= 95 {
-			emoji = ":x:"
-		}
-		message := fmt.Sprintf("%s Server: %s (%s)\nCPU usage alert: %.2f%% used.", emoji, hostname, ip, usage)
-		m.sendSlackNotification(m.config.SlackCPUMemoryWebhookURL, message)
-		m.cpuNotificationCount++
-	}
-}
-
-// checkMemoryUsage checks memory usage and sends alerts if needed
-func (m *Monitor) checkMemoryUsage(hostname, ip string) {
-	if m.memoryNotificationCount >= maxNotificationsPerDay {
-		return
-	}
-
-	usage, err := GetMemoryUsage()
-	if err != nil {
-		m.logger.Printf("Error checking memory usage: %v", err)
-		return
-	}
-
-	if usage >= float64(m.config.MemoryThreshold) {
-		emoji := ":warning:"
-		if usage >= 95 {
-			emoji = ":x:"
-		}
-		message := fmt.Sprintf("%s Server: %s (%s)\nMemory usage alert: %.2f%% used.", emoji, hostname, ip, usage)
-		m.sendSlackNotification(m.config.SlackCPUMemoryWebhookURL, message)
-		m.memoryNotificationCount++
-	}
-}
-
-// sendSlackNotification sends a notification to Slack
-func (m *Monitor) sendSlackNotification(url, message string) {
-	if url == "" {
-		return
-	}
-
-	payload := Notification{Text: message}
-	jsonData, err := json.Marshal(payload)
-	if err != nil {
-		m.logger.Printf("Error marshaling JSON: %v", err)
-		return
-	}
-
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
-	if err != nil {
-		m.logger.Printf("Error sending Slack notification: %v", err)
-		return
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			m.logger.Printf("Error closing response body: %v", err)
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		m.logger.Printf("Non-OK HTTP status: %d", resp.StatusCode)
-	} else {
-		m.logger.Println("Slack notification sent successfully")
 	}
 }

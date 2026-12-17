@@ -44,27 +44,7 @@ create_package_structure() {
     chmod +x "${PACKAGE_DIR}/usr/local/bin/${APP_NAME}"
 
     # Create systemd service file
-    cat > "${PACKAGE_DIR}/etc/systemd/system/${APP_NAME}.service" << EOF
-[Unit]
-Description=ServerHealth - Server Health Monitoring Service
-After=network.target
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-Restart=always
-RestartSec=5
-User=nobody
-Group=nogroup
-ExecStart=/usr/local/bin/${APP_NAME} daemon
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=${APP_NAME}
-
-[Install]
-WantedBy=multi-user.target
-EOF
+    install -m 0644 serverhealth.service "${PACKAGE_DIR}/etc/systemd/system/${APP_NAME}.service"
 }
 
 # Create control file
@@ -78,6 +58,7 @@ create_control_file() {
 Package: ${APP_NAME}
 Version: ${VERSION}
 Section: admin
+Depends: systemd (>= 247)
 Priority: optional
 Architecture: ${ARCHITECTURE}
 Installed-Size: ${INSTALLED_SIZE}
@@ -107,6 +88,7 @@ set -e
 
 case "$1" in
     configure)
+        install -d -o root -g root -m 0700 /etc/serverhealth
         # Reload systemd
         systemctl daemon-reload || true
 
@@ -114,7 +96,7 @@ case "$1" in
         systemctl enable serverhealth.service || true
 
         echo "ServerHealth installed successfully!"
-        echo "Run 'serverhealth configure' to set up monitoring"
+        echo "Run 'sudo env XDG_CONFIG_HOME=/etc serverhealth configure' to set up monitoring"
         echo "Then 'systemctl start serverhealth' to start the service"
         ;;
 esac
@@ -163,6 +145,7 @@ case "$1" in
         rm -rf /home/*/.config/serverhealth || true
         ;;
     remove)
+        install -d -o root -g root -m 0700 /etc/serverhealth
         # Reload systemd
         systemctl daemon-reload || true
         ;;
@@ -187,11 +170,11 @@ This package provides the ServerHealth service for monitoring system
 resources and sending notifications to Slack.
 
 Quick Start:
-1. Configure the monitor: serverhealth configure
+1. Configure the monitor: sudo env XDG_CONFIG_HOME=/etc serverhealth configure
 2. Start the service: systemctl start serverhealth
 3. Check status: systemctl status serverhealth
 
-Configuration files are stored in ~/.config/serverhealth/
+Configuration files are stored in /etc/serverhealth/
 
 For more information, visit:
 https://github.com/yourusername/serverhealth

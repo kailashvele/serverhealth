@@ -51,15 +51,17 @@ jobs:
         echo "Building application..."
         go build -v -o serverhealth .
 
-    - name: Run tests (if any exist)
+    - name: Check Linux service and packages
       run: |
-        # Only run tests if test files exist
-        if find . -name "*_test.go" | grep -q .; then
-          echo "Running tests..."
-          go test -v ./...
-        else
-          echo "No test files found, skipping tests"
-        fi
+        bash -n install.sh
+        bash -n build_release.sh
+        bash -n create_deb.sh
+        bash -n create_rpm.sh
+        sed "s|/usr/local/bin/serverhealth|$PWD/serverhealth|" serverhealth.service > "$RUNNER_TEMP/serverhealth.service"
+        systemd-analyze verify "$RUNNER_TEMP/serverhealth.service"
+
+    - name: Run tests with race detection
+      run: go test -race ./...
 
   build:
     needs: test
@@ -218,7 +220,8 @@ jobs:
         serverhealth start
 
         # Install as system service (requires sudo)
-        sudo serverhealth install
+        sudo serverhealth install --config "$HOME/.config/serverhealth/config.yaml"
+        sudo systemctl restart serverhealth
 
         # Check status
         serverhealth status

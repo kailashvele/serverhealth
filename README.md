@@ -60,8 +60,8 @@ serverhealth start
 serverhealth start --background
 
 # 4. Install as system service
-sudo serverhealth install
-sudo systemctl start serverhealth  # Linux
+sudo serverhealth install --config "${XDG_CONFIG_HOME:-$HOME/.config}/serverhealth/config.yaml"
+sudo systemctl restart serverhealth  # Linux
 # or
 launchctl start serverhealth       # macOS
 
@@ -237,9 +237,28 @@ make fmt           # Format code
 ## 🔧 Platform-Specific Notes
 
 ### Linux
-- Uses `systemd` for service management
-- Requires `systemctl` for service operations
-- Creates system user `serverhealth` for service mode
+Use one run mode per host. For systemd 247 or newer, install the binary
+in a system path such as `/usr/local/bin/serverhealth`. Configure as your
+normal user, then install or update the service with the following commands.
+
+```bash
+serverhealth configure
+sudo serverhealth install --config "${XDG_CONFIG_HOME:-$HOME/.config}/serverhealth/config.yaml"
+sudo systemctl restart serverhealth
+sudo journalctl -u serverhealth -f
+```
+
+The installer enables the unit at boot and copies the validated settings into
+`/etc/serverhealth/config.yaml` with mode 0600. Systemd supplies a read-only
+credential to the service account. Service logs go to journald. No home
+directory, PID file or separate log rotation is needed in this mode.
+
+DEB and RPM installations already include the unit. Configure them directly
+with `sudo env XDG_CONFIG_HOME=/etc serverhealth configure`, then run
+`sudo systemctl enable --now serverhealth`. Restart after editing the service
+configuration. A previous installation using the old unit must be reinstalled
+or upgraded to pick up the new service definition. Foreground and standalone
+background modes still use the operator's own configuration.
 
 ### macOS
 - Uses `launchd` for service management
@@ -269,9 +288,11 @@ make fmt           # Format code
 - Check interval in minutes (default: 60 minutes)
 
 ### Notification System
-- Maximum 5 notifications per day per metric
-- Resets daily at midnight
-- Different severity levels (warning/critical)
+- Each metric is checked at startup and then on its own timer.
+- The first reading at or above the threshold sends an alert. Repeated high readings are suppressed until a successful recovery message below the threshold.
+- Up to five successfully delivered alerts per metric per local day. Recoveries are exempt. State is held in memory and resets on restart.
+- Network errors, HTTP 429 and 5xx responses get up to three attempts with exponential backoff. Requests time out after 10 seconds, with a 45-second overall delivery deadline.
+- Failed delivery leaves the incident unchanged. The next sample reevaluates the current condition. Check the journal for delivery or collection failures.
 
 ## 🔒 Security
 
@@ -292,14 +313,17 @@ systemctl status serverhealth
 # View logs
 serverhealth logs
 
-# Check configuration
-serverhealth status
+# Check the active unit and service settings
+systemctl cat serverhealth
+sudo env XDG_CONFIG_HOME=/etc serverhealth status
 ```
 
 **Permission denied**
 ```bash
 # Ensure proper permissions
-sudo chown -R serverhealth:serverhealth /etc/serverhealth
+sudo chown root:root /etc/serverhealth /etc/serverhealth/config.yaml
+sudo chmod 700 /etc/serverhealth
+sudo chmod 600 /etc/serverhealth/config.yaml
 sudo chmod 755 /usr/local/bin/serverhealth
 ```
 

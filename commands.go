@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -58,11 +59,13 @@ func NewStopCmd() *cobra.Command {
 
 // NewInstallCmd creates the install command
 func NewInstallCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install the service to start automatically",
 		Run:   runInstall,
 	}
+	cmd.Flags().String("config", "", "Path to the configuration to install")
+	return cmd
 }
 
 // NewUninstallCmd creates the uninstall command
@@ -85,12 +88,14 @@ func NewLogsCmd() *cobra.Command {
 
 // NewDaemonCmd creates the daemon command
 func NewDaemonCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:    "daemon",
 		Short:  "Run as background daemon (used by service)",
 		Run:    runDaemon,
 		Hidden: true, // Hide from help as it's internal
 	}
+	cmd.Flags().Bool("systemd", false, "Run with systemd credentials and journal logging")
+	return cmd
 }
 
 // Configure command implementation
@@ -139,6 +144,9 @@ func runStart(cmd *cobra.Command, args []string) {
 		os.Exit(1)
 	}
 
+	if err := config.Validate(); err != nil {
+		log.Fatal(err)
+	}
 	// Check for background/daemon flags
 	background, _ := cmd.Flags().GetBool("background")
 	daemon, _ := cmd.Flags().GetBool("daemon")
@@ -302,11 +310,13 @@ func runInstall(cmd *cobra.Command, args []string) {
 	fmt.Println("════════════════════════════════════")
 
 	config := NewConfig()
-	if err := LoadConfig(config); err != nil {
-		fmt.Println(red("No configuration found. Please run:"), bold(appName+" configure"))
-		os.Exit(1)
+	path, _ := cmd.Flags().GetString("config")
+	if path == "" {
+		path = filepath.Join(getConfigDir(), "config.yaml")
 	}
-
+	if err := loadConfigFile(config, path); err != nil {
+		log.Fatalf("Cannot load %s. Pass --config with the path to a valid YAML configuration.", path)
+	}
 	if err := InstallService(config); err != nil {
 		fmt.Println(red("Failed to install service:"), err)
 		os.Exit(1)
@@ -375,10 +385,25 @@ func runLogs(cmd *cobra.Command, args []string) {
 // Daemon command implementation
 func runDaemon(cmd *cobra.Command, args []string) {
 	config := NewConfig()
-	if err := LoadConfig(config); err != nil {
-		log.Fatal("No configuration found. Please run 'serverhealth configure' first.")
+	systemd, _ := cmd.Flags().GetBool("systemd")
+	if systemd {
+		dir := os.Getenv("CREDENTIALS_DIRECTORY")
+		if dir == "" {
+			log.Fatal("Missing systemd credentials directory")
+		}
+		if err := loadConfigFile(config, filepath.Join(dir, "config.yaml")); err != nil {
+			log.Fatal("Cannot load systemd config.yaml credential")
+		}
+	} else if err := LoadConfig(config); err != nil {
+		log.Fatal("Cannot load daemon configuration")
 	}
-
+	if err := config.Validate(); err != nil {
+		log.Fatal(err)
+	}
+	if systemd {
+		runUntilSignal(NewMonitor(config))
+		return
+	}
 	// Setup logging to file
 	logFile := filepath.Join(getLogDir(), appName+".log")
 	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
@@ -407,19 +432,7 @@ func runDaemon(cmd *cobra.Command, args []string) {
 		logger.Println("Cleaned up PID file")
 	}()
 
-	// Setup signal handling for graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
-	// Start monitoring in background
-	go monitor.Start()
-
-	logger.Println("ServerHealth daemon started successfully")
-
-	// Wait for shutdown signal
-	<-sigChan
-	logger.Println("Received shutdown signal, stopping daemon...")
-	monitor.Stop()
+	runUntilSignal(monitor)
 	logger.Println("ServerHealth daemon stopped")
 }
 
@@ -664,4 +677,12 @@ func getLogDir() string {
 		return "/var/log"
 	}
 	return filepath.Join(os.Getenv("HOME"), ".local", "log")
+}
+
+func runUntilSignal(m *Monitor) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go m.Start()
+	<-ctx.Done()
+	m.Stop()
 }
