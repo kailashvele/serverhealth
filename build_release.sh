@@ -97,7 +97,7 @@ Description: Server health monitoring tool
 Homepage: https://github.com/yourusername/$APP_NAME
 Section: admin
 Priority: optional
-Depends: systemd
+Depends: systemd (>= 247)
 EOF
 
     # Create postinst script
@@ -105,20 +105,13 @@ EOF
 #!/bin/bash
 set -e
 
-# Create user
-if ! id serverhealth >/dev/null 2>&1; then
-    useradd --system --no-create-home --shell /bin/false serverhealth
-fi
-
-# Create config directory
-mkdir -p /etc/serverhealth
-chown serverhealth:serverhealth /etc/serverhealth
+install -d -o root -g root -m 0700 /etc/serverhealth
 
 # Reload systemd
 systemctl daemon-reload
 
 echo "Run 'sudo systemctl enable serverhealth' to start on boot"
-echo "Run 'serverhealth configure' to set up monitoring"
+echo "Run 'sudo env XDG_CONFIG_HOME=/etc serverhealth configure' to set up monitoring"
 EOF
 
     # Create prerm script
@@ -135,30 +128,13 @@ EOF
     chmod +x "$DEB_DIR/DEBIAN/postinst" "$DEB_DIR/DEBIAN/prerm"
 
     # Create systemd service
-    cat > "$DEB_DIR/etc/systemd/system/$APP_NAME.service" << EOF
-[Unit]
-Description=Server Health Monitor
-After=network.target
-
-[Service]
-Type=simple
-User=serverhealth
-Group=serverhealth
-ExecStart=/usr/local/bin/$APP_NAME start
-Restart=always
-RestartSec=30
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-EOF
+    install -m 0644 serverhealth.service "$DEB_DIR/etc/systemd/system/$APP_NAME.service"
 
     # Create documentation
     cat > "$DEB_DIR/usr/share/doc/$APP_NAME/README" << EOF
 Server Health Monitor v$VERSION
 
-To configure: serverhealth configure
+To configure: sudo env XDG_CONFIG_HOME=/etc serverhealth configure
 To start: sudo systemctl start serverhealth
 To enable on boot: sudo systemctl enable serverhealth
 
@@ -187,7 +163,7 @@ Summary: Server health monitoring tool
 License: MIT
 URL: https://github.com/yourusername/$APP_NAME
 BuildArch: x86_64
-Requires: systemd
+Requires: systemd >= 247
 
 %description
 A cross-platform server monitoring tool that tracks CPU, memory, and disk usage
@@ -207,12 +183,8 @@ cp %{_sourcedir}/README %{buildroot}/usr/share/doc/$APP_NAME/
 /etc/systemd/system/$APP_NAME.service
 /usr/share/doc/$APP_NAME/README
 
-%pre
-getent passwd serverhealth >/dev/null || useradd --system --no-create-home --shell /bin/false serverhealth
-
 %post
-mkdir -p /etc/serverhealth
-chown serverhealth:serverhealth /etc/serverhealth
+install -d -o root -g root -m 0700 /etc/serverhealth
 systemctl daemon-reload
 echo "Run 'sudo systemctl enable $APP_NAME' to start on boot"
 
@@ -230,28 +202,13 @@ EOF
     cp "$BUILD_DIR/$APP_NAME-linux-amd64" "$RPM_ROOT/SOURCES/$APP_NAME"
 
     # Create systemd service for RPM
-    cat > "$RPM_ROOT/SOURCES/$APP_NAME.service" << EOF
-[Unit]
-Description=Server Health Monitor
-After=network.target
-
-[Service]
-Type=simple
-User=serverhealth
-Group=serverhealth
-ExecStart=/usr/local/bin/$APP_NAME start
-Restart=always
-RestartSec=30
-
-[Install]
-WantedBy=multi-user.target
-EOF
+    install -m 0644 serverhealth.service "$RPM_ROOT/SOURCES/$APP_NAME.service"
 
     # Create README
     cat > "$RPM_ROOT/SOURCES/README" << EOF
 Server Health Monitor v$VERSION
 
-To configure: $APP_NAME configure
+To configure: sudo env XDG_CONFIG_HOME=/etc $APP_NAME configure
 To start: sudo systemctl start $APP_NAME
 To enable on boot: sudo systemctl enable $APP_NAME
 EOF

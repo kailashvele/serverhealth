@@ -4,9 +4,12 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
+	"strings"
 )
 
 // isServiceRunning checks if the systemd service is running
@@ -22,79 +25,71 @@ func stopService(serviceName string) error {
 	return cmd.Run()
 }
 
-// installService installs the service as a systemd unit
+//go:embed serverhealth.service
+var unitTemplate string
+
+var validUnitName = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
+
+func renderUnit(path string) (string, error) {
+	if !regexp.MustCompile("^/[a-zA-Z0-9_./+-]+$").MatchString(path) {
+		return "", fmt.Errorf("unsupported service executable path %q", path)
+	}
+	return strings.Replace(unitTemplate, "/usr/local/bin/serverhealth", path, 1), nil
+}
+
 func installService(config *Config) error {
-	serviceName := config.ServiceName
-	if serviceName == "" {
-		serviceName = appName
+	if err := config.Validate(); err != nil {
+		return err
 	}
-
-	// Get the current executable path
-	execPath, err := os.Executable()
+	if !validUnitName.MatchString(config.ServiceName) {
+		return fmt.Errorf("invalid service name")
+	}
+	path, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("failed to get executable path: %v", err)
+		return err
 	}
-
-	// Create systemd service file content
-	serviceContent := fmt.Sprintf(`[Unit]
-Description=Server Health Monitor
-After=network.target
-
-[Service]
-Type=simple
-User=serverhealth
-Group=serverhealth
-ExecStart=%s daemon
-Restart=always
-RestartSec=30
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-`, execPath)
-
-	// Write service file
-	serviceFile := fmt.Sprintf("/etc/systemd/system/%s.service", serviceName)
-	err = os.WriteFile(serviceFile, []byte(serviceContent), 0644)
+	unit, err := renderUnit(path)
 	if err != nil {
-		return fmt.Errorf("failed to create service file: %v", err)
+		return err
 	}
-
-	// Create serverhealth user if it doesn't exist
-	if err := createServiceUser(); err != nil {
-		return fmt.Errorf("failed to create service user: %v", err)
+	const dir = "/etc/serverhealth"
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
 	}
-
-	// Create config directory
-	configDir := "/etc/serverhealth"
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return fmt.Errorf("failed to create config directory: %v", err)
+	// Earlier installers gave this directory to the service account.
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
 	}
-
-	// Set ownership of config directory
-	cmd := exec.Command("chown", "serverhealth:serverhealth", configDir)
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to set config directory ownership: %v", err)
+	if !info.IsDir() {
+		return fmt.Errorf("expected directory at %s", dir)
 	}
-
-	// Reload systemd
-	cmd = exec.Command("systemctl", "daemon-reload")
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to reload systemd: %v", err)
+	if err := os.Chown(dir, 0, 0); err != nil {
+		return err
 	}
-
-	fmt.Printf("✅ Service installed successfully!\n")
-	fmt.Printf("Run 'sudo systemctl enable %s' to start on boot\n", serviceName)
-	fmt.Printf("Run 'sudo systemctl start %s' to start now\n", serviceName)
-
-	return nil
+	if err := os.Chmod(dir, 0700); err != nil {
+		return err
+	}
+	if err := saveConfigAt(config, dir); err != nil {
+		return err
+	}
+	name := config.ServiceName + ".service"
+	if err := os.WriteFile("/etc/systemd/system/"+name, []byte(unit), 0644); err != nil {
+		return err
+	}
+	if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
+		return err
+	}
+	return exec.Command("systemctl", "enable", name).Run()
 }
 
 // uninstallService removes the systemd service
 func uninstallService(serviceName string) error {
 	serviceFile := fmt.Sprintf("/etc/systemd/system/%s.service", serviceName)
 
+	if !validUnitName.MatchString(serviceName) {
+		return fmt.Errorf("invalid service name")
+	}
 	// Stop and disable service
 	exec.Command("systemctl", "stop", serviceName).Run()
 	exec.Command("systemctl", "disable", serviceName).Run()
@@ -111,22 +106,5 @@ func uninstallService(serviceName string) error {
 	}
 
 	fmt.Printf("✅ Service uninstalled successfully!\n")
-	return nil
-}
-
-// createServiceUser creates the serverhealth system user
-func createServiceUser() error {
-	// Check if user already exists
-	cmd := exec.Command("id", "serverhealth")
-	if err := cmd.Run(); err == nil {
-		return nil // User already exists
-	}
-
-	// Create system user
-	cmd = exec.Command("useradd", "--system", "--no-create-home", "--shell", "/bin/false", "serverhealth")
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to create user: %v", err)
-	}
-
 	return nil
 }

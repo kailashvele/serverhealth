@@ -509,7 +509,10 @@ show_post_install_instructions() {
     echo -e "  1. Configure monitoring: ${YELLOW}${CMD_PREFIX} configure${NC}"
     echo -e "  2. Start monitoring: ${YELLOW}${CMD_PREFIX} start${NC}"
 
-    if [ "$SYSTEM_INSTALL" = true ]; then
+    if [ "$OS" = linux ] && [ "$SYSTEM_INSTALL" = true ]; then
+        echo -e "  3. Install as system service: ${YELLOW}sudo ${CMD_PREFIX} install --config \"${XDG_CONFIG_HOME:-$HOME/.config}/serverhealth/config.yaml\"${NC}"
+        echo -e "  4. Start system service: ${YELLOW}sudo systemctl restart $APP_NAME${NC}"
+    elif [ "$SYSTEM_INSTALL" = true ]; then
         echo -e "  3. Install as system service: ${YELLOW}sudo ${CMD_PREFIX} install${NC}"
         echo -e "  4. Check service status: ${YELLOW}systemctl status $APP_NAME${NC}"
     else

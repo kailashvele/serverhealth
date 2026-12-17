@@ -66,7 +66,7 @@ URL:            https://github.com/yourusername/%{name}
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  systemd-rpm-macros
-Requires:       systemd
+Requires:       systemd >= 247
 BuildArch:      ${ARCHITECTURE}
 
 %description
@@ -96,25 +96,7 @@ install -m 0755 %{name} %{buildroot}%{_bindir}/%{name}
 # Install systemd service file
 mkdir -p %{buildroot}%{_unitdir}
 cat > %{buildroot}%{_unitdir}/%{name}.service << 'SERVICE_EOF'
-[Unit]
-Description=ServerHealth - Server Health Monitoring Service
-After=network.target
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-Restart=always
-RestartSec=5
-User=nobody
-Group=nobody
-ExecStart=%{_bindir}/%{name} daemon
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=%{name}
-
-[Install]
-WantedBy=multi-user.target
+$(sed 's|/usr/local/bin/serverhealth|%{_bindir}/%{name}|' serverhealth.service)
 SERVICE_EOF
 
 # Install documentation
@@ -126,11 +108,11 @@ ServerHealth
 A comprehensive server monitoring tool with Slack integration.
 
 Quick Start:
-1. Configure: %{name} configure
+1. Configure: sudo env XDG_CONFIG_HOME=/etc %{name} configure
 2. Start: systemctl start %{name}
 3. Enable: systemctl enable %{name}
 
-Configuration is stored in ~/.config/%{name}/
+Configuration is stored in /etc/%{name}/
 
 For more information:
 https://github.com/yourusername/%{name}
@@ -142,9 +124,10 @@ README_EOF
 %{_docdir}/%{name}/README
 
 %post
+install -d -o root -g root -m 0700 /etc/serverhealth
 %systemd_post %{name}.service
 echo "ServerHealth installed successfully!"
-echo "Run '%{name} configure' to set up monitoring"
+echo "Run 'sudo env XDG_CONFIG_HOME=/etc %{name} configure' to set up monitoring"
 echo "Then 'systemctl start %{name}' to start the service"
 
 %preun

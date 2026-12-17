@@ -1,0 +1,18 @@
+[Unit]
+Description=Server Health Monitor
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=serverhealth
+LoadCredential=config.yaml:/etc/serverhealth/config.yaml
+ExecStart=/usr/local/bin/serverhealth daemon --systemd
+Restart=on-failure
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=serverhealth
+
+[Install]
+WantedBy=multi-user.target
